@@ -23,31 +23,32 @@ public class VideoPuzzleBoard : MonoBehaviour
     [SerializeField] private Vector2Int fallbackTextureSize = new Vector2Int(1280, 720);
 
     private List<PuzzlePiece> pieces = new List<PuzzlePiece>();
-    private List<Material> pieceMaterials = new List<Material>();
-    private List<VideoEntry> videos = new List<VideoEntry>();
-    private HashSet<string> alreadyTriedConvert = new HashSet<string>();
+    private List<Material> mats = new List<Material>();
+    private List<VideoEntry> vids = new List<VideoEntry>();
+    // List of videos that arent compatible and have been tested for conversion
+    private HashSet<string> attemptedConversions = new HashSet<string>();
 
-    private Texture currentTexture;
-    private RenderTexture currentRenderTexture;
-    private Texture2D fallbackTexture;
-    private VideoPlayer videoPlayer;
-    private GameObject videoObject;
-    private Material pieceMaterialTemplate;
-    private Material slotMaterialTemplate;
+    private Texture tex;
+    private RenderTexture vidTex;
+    private Texture2D backupTex;
+    private VideoPlayer vp;
+    private GameObject vidObj;
+    private Material pieceMaterialTemp;
+    private Material slotMaterialTemp;
 
-    private bool puzzleFinished;
-    private int lockedPieceCount;
-    private int selectedVideoIndex = -1;
-    private bool autoConverting;
+    private bool finished;
+    private int lockedCount;
+    private int chosenVid = -1;
+    private bool autoConvertVideo;
     private bool hideUi;
 
-    private string infoText = "";
-    private string errorText = "";
-    private string successText = "";
+    private string infoTxt = "";
+    private string errorTxt = "";
+    private string successTxt = "";
 
     public bool IsPuzzleComplete
     {
-        get { return puzzleFinished; }
+        get { return finished; }
     }
 
     public float PieceWidth
@@ -60,38 +61,39 @@ public class VideoPuzzleBoard : MonoBehaviour
         get { return (GetBoardHeight() - ((gridSize - 1) * pieceGap)) / gridSize; }
     }
 
+
     private void Start()
     {
         SetupCamera();
         CreateMaterials();
-        RefreshVideos();
-        CreateBoard();
-        LoadStartingVideo();
+        LoadVideoList();
+        SetupBoard();
+        LoadFirstVideo();
     }
 
     private void OnDestroy()
     {
-        for (int i = 0; i < pieceMaterials.Count; i++)
+        for (int i = 0; i < mats.Count; i++)
         {
-            if (pieceMaterials[i] != null)
+            if (mats[i] != null)
             {
-                Destroy(pieceMaterials[i]);
+                Destroy(mats[i]);
             }
         }
 
-        if (pieceMaterialTemplate != null)
+        if (pieceMaterialTemp != null)
         {
-            Destroy(pieceMaterialTemplate);
+            Destroy(pieceMaterialTemp);
         }
 
-        if (slotMaterialTemplate != null)
+        if (slotMaterialTemp != null)
         {
-            Destroy(slotMaterialTemplate);
+            Destroy(slotMaterialTemp);
         }
 
-        ClearLoadedMedia();
+        ClearVideoData();
     }
-
+// Snapping logic
     public void TrySnapPiece(PuzzlePiece piece)
     {
         if (piece == null)
@@ -111,23 +113,24 @@ public class VideoPuzzleBoard : MonoBehaviour
         }
 
         piece.SnapIntoPlace();
-        lockedPieceCount++;
+        lockedCount++;
 
-        if (lockedPieceCount >= pieces.Count)
+        if (lockedCount >= pieces.Count)
         {
-            puzzleFinished = true;
-            infoText = "Puzzle complete.";
+            finished = true;
+            infoTxt = "Puzzle complete.";
             UnityEngine.Debug.Log("Video puzzle complete.");
         }
     }
 
+// Reseting logic
     private void ResetPuzzle()
     {
-        List<Vector3> newPositions = BuildShuffledStartPositions();
+        List<Vector3> newPositions = ShuffleStartPositions();
 
-        lockedPieceCount = 0;
-        puzzleFinished = false;
-        infoText = "Puzzle reset.";
+        lockedCount = 0;
+        finished = false;
+        infoTxt = "Puzzle reset.";
 
         for (int i = 0; i < pieces.Count; i++)
         {
@@ -135,6 +138,7 @@ public class VideoPuzzleBoard : MonoBehaviour
         }
     }
 
+// Shuffling logic
     private void ShuffleUnlockedPieces()
     {
         List<PuzzlePiece> unlockedPieces = new List<PuzzlePiece>();
@@ -152,13 +156,13 @@ public class VideoPuzzleBoard : MonoBehaviour
             return;
         }
 
-        List<Vector3> newPositions = BuildShuffledStartPositions();
+        List<Vector3> newPositions = ShuffleStartPositions();
         for (int i = 0; i < unlockedPieces.Count; i++)
         {
             unlockedPieces[i].ResetPiece(newPositions[i]);
         }
 
-        infoText = "Unlocked pieces shuffled.";
+        infoTxt = "Unlocked pieces shuffled.";
     }
 
     private void SetupCamera()
@@ -192,21 +196,25 @@ public class VideoPuzzleBoard : MonoBehaviour
             shader = Shader.Find("Unlit/Color");
         }
 
-        pieceMaterialTemplate = new Material(shader);
-        slotMaterialTemplate = new Material(shader);
+        pieceMaterialTemp = new Material(shader);
+        slotMaterialTemp = new Material(shader);
 
-        SetTexture(pieceMaterialTemplate, Texture2D.whiteTexture);
-        SetTexture(slotMaterialTemplate, Texture2D.whiteTexture);
-        SetColor(slotMaterialTemplate, new Color(0.16f, 0.17f, 0.2f, 1f));
+        PutTexture(pieceMaterialTemp, Texture2D.whiteTexture);
+        PutTexture(slotMaterialTemp, Texture2D.whiteTexture);
+        slotMaterialTemp.color = new Color(0.16f, 0.17f, 0.2f, 1f);
+        if (slotMaterialTemp.HasProperty("_BaseColor"))
+        {
+            slotMaterialTemp.SetColor("_BaseColor", new Color(0.16f, 0.17f, 0.2f, 1f));
+        }
     }
 
-    private void CreateBoard()
+    private void SetupBoard()
     {
-        CreateSlots();
-        CreatePieces();
+        SetupSlots();
+        MakePieces();
     }
 
-    private void CreateSlots()
+    private void SetupSlots()
     {
         GameObject root = new GameObject("Target Slots");
         root.transform.SetParent(transform);
@@ -218,11 +226,11 @@ public class VideoPuzzleBoard : MonoBehaviour
                 GameObject slot = GameObject.CreatePrimitive(PrimitiveType.Quad);
                 slot.name = "Slot " + col + "," + row;
                 slot.transform.SetParent(root.transform);
-                slot.transform.position = GetBoardPosition(col, row, 0.1f);
+                slot.transform.position = GetBoardPositions(col, row, 0.1f);
                 slot.transform.localScale = new Vector3(PieceWidth * 1.05f, PieceHeight * 1.05f, 1f);
 
                 MeshRenderer renderer = slot.GetComponent<MeshRenderer>();
-                renderer.sharedMaterial = slotMaterialTemplate;
+                renderer.sharedMaterial = slotMaterialTemp;
 
                 Collider slotCollider = slot.GetComponent<Collider>();
                 if (slotCollider != null)
@@ -233,12 +241,13 @@ public class VideoPuzzleBoard : MonoBehaviour
         }
     }
 
-    private void CreatePieces()
+// Makes pieces according to the grid size
+    private void MakePieces()
     {
         GameObject root = new GameObject("Puzzle Pieces");
         root.transform.SetParent(transform);
 
-        List<Vector3> startPositions = BuildShuffledStartPositions();
+        List<Vector3> startPositions = ShuffleStartPositions();
         int startIndex = 0;
 
         for (int row = 0; row < gridSize; row++)
@@ -249,13 +258,13 @@ public class VideoPuzzleBoard : MonoBehaviour
                 pieceObject.transform.SetParent(root.transform);
 
                 MeshRenderer pieceRenderer = pieceObject.GetComponent<MeshRenderer>();
-                Material pieceMaterial = new Material(pieceMaterialTemplate);
-                SetupPieceMaterial(pieceMaterial, col, row);
+                Material pieceMaterial = new Material(pieceMaterialTemp);
+                SetupPieces(pieceMaterial, col, row);
                 pieceRenderer.sharedMaterial = pieceMaterial;
-                pieceMaterials.Add(pieceMaterial);
+                mats.Add(pieceMaterial);
 
                 PuzzlePiece piece = pieceObject.AddComponent<PuzzlePiece>();
-                Vector3 correctSpot = GetBoardPosition(col, row, 0f);
+                Vector3 correctSpot = GetBoardPositions(col, row, 0f);
                 piece.Setup(this, new Vector2Int(col, row), correctSpot, startPositions[startIndex]);
 
                 pieces.Add(piece);
@@ -264,11 +273,11 @@ public class VideoPuzzleBoard : MonoBehaviour
         }
     }
 
-    private void RefreshVideos()
+    private void LoadVideoList()
     {
-        videos.Clear();
+        vids.Clear();
 
-        string folder = GetVideosFolderPath();
+        string folder = GetVideoPath();
         Directory.CreateDirectory(folder);
 
         string[] files = Directory.GetFiles(folder);
@@ -277,39 +286,39 @@ public class VideoPuzzleBoard : MonoBehaviour
             string extension = Path.GetExtension(files[i]).ToLowerInvariant();
             if (extension == ".mp4")
             {
-                videos.Add(new VideoEntry(files[i], extension));
+                vids.Add(new VideoEntry(files[i], extension));
             }
         }
 
-        videos.Sort(delegate (VideoEntry a, VideoEntry b)
+        vids.Sort(delegate (VideoEntry a, VideoEntry b)
         {
             return string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase);
         });
     }
 
-    private void LoadStartingVideo()
+    private void LoadFirstVideo()
     {
-        if (videos.Count == 0)
+        if (vids.Count == 0)
         {
-            LoadFallbackTexture("No videos found. Add .mp4 files to " + GetVideosFolderPath() + ".");
+            LoadFallbackTexture("No videos found. Add .mp4 files to " + GetVideoPath() + ".");
             return;
         }
 
-        SelectVideo(0);
+        SetVideo(0);
     }
 
-    private void SelectVideo(int index)
+    private void SetVideo(int index)
     {
-        if (index < 0 || index >= videos.Count)
+        if (index < 0 || index >= vids.Count)
         {
             return;
         }
 
-        selectedVideoIndex = index;
-        errorText = "";
-        successText = "";
+        chosenVid = index;
+        errorTxt = "";
+        successTxt = "";
 
-        VideoEntry video = videos[index];
+        VideoEntry video = vids[index];
         if (video.Extension == ".mp4")
         {
             LoadMp4(video);
@@ -322,28 +331,29 @@ public class VideoPuzzleBoard : MonoBehaviour
 
     private void LoadMp4(VideoEntry video)
     {
-        ClearLoadedMedia();
-        errorText = "";
+        ClearVideoData();
+        errorTxt = "";
 
-        videoObject = new GameObject("Video Playback");
-        videoObject.transform.SetParent(transform);
+        vidObj = new GameObject("Video Playback");
+        vidObj.transform.SetParent(transform);
 
-        videoPlayer = videoObject.AddComponent<VideoPlayer>();
-        videoPlayer.playOnAwake = false;
-        videoPlayer.isLooping = true;
-        videoPlayer.audioOutputMode = VideoAudioOutputMode.None;
-        videoPlayer.skipOnDrop = true;
-        videoPlayer.waitForFirstFrame = true;
-        videoPlayer.source = VideoSource.Url;
-        videoPlayer.url = new Uri(video.Path).AbsoluteUri;
-        videoPlayer.renderMode = VideoRenderMode.RenderTexture;
-        videoPlayer.prepareCompleted += OnVideoPrepared;
-        videoPlayer.errorReceived += OnVideoError;
-        videoPlayer.Prepare();
+        vp = vidObj.AddComponent<VideoPlayer>();
+        vp.playOnAwake = false;
+        vp.isLooping = true;
+        vp.audioOutputMode = VideoAudioOutputMode.None;
+        vp.skipOnDrop = true;
+        vp.waitForFirstFrame = true;
+        vp.source = VideoSource.Url;
+        vp.url = new Uri(video.Path).AbsoluteUri;
+        vp.renderMode = VideoRenderMode.RenderTexture;
+        vp.prepareCompleted += OnVideoPrepared;
+        vp.errorReceived += OnVideoError;
+        vp.Prepare();
 
-        infoText = "Preparing MP4: " + video.DisplayName;
+        infoTxt = "Preparing MP4: " + video.DisplayName;
     }
 
+// If the video loads successfully set the textures
     private void OnVideoPrepared(VideoPlayer preparedPlayer)
     {
         if (preparedPlayer == null)
@@ -351,48 +361,49 @@ public class VideoPuzzleBoard : MonoBehaviour
             return;
         }
 
-        if (currentRenderTexture != null)
+        if (vidTex != null)
         {
-            currentRenderTexture.Release();
-            Destroy(currentRenderTexture);
+            vidTex.Release();
+            Destroy(vidTex);
         }
 
         int width = (int)Mathf.Max(2, preparedPlayer.width);
         int height = (int)Mathf.Max(2, preparedPlayer.height);
 
-        currentRenderTexture = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32);
-        currentRenderTexture.name = "VideoPuzzleRenderTexture";
-        currentRenderTexture.Create();
+        vidTex = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32);
+        vidTex.name = "VideoPuzzleRenderTexture";
+        vidTex.Create();
 
-        preparedPlayer.targetTexture = currentRenderTexture;
+        preparedPlayer.targetTexture = vidTex;
         preparedPlayer.Play();
 
-        currentTexture = currentRenderTexture;
+        tex = vidTex;
         UpdatePieceTextures();
 
-        errorText = "";
-        successText = "Loaded successfully: " + Path.GetFileName(preparedPlayer.url);
-        infoText = "Playing MP4: " + Path.GetFileName(preparedPlayer.url) + " (" + width + "x" + height + ")";
+        errorTxt = "";
+        successTxt = "Loaded successfully: " + Path.GetFileName(preparedPlayer.url);
+        infoTxt = "Playing MP4: " + Path.GetFileName(preparedPlayer.url) + " (" + width + "x" + height + ")";
     }
 
     private void OnVideoError(VideoPlayer source, string message)
     {
         string fileName = Path.GetFileName(source.url);
-        successText = "";
+        successTxt = "";
 
-        if (!autoConverting && TryStartAutoConvert(source.url))
+        if (!autoConvertVideo && TryAutoConvert(source.url))
         {
-            errorText = "";
-            infoText = "Video failed to load. Trying automatic conversion for " + fileName + "...";
+            errorTxt = "";
+            infoTxt = "Video failed to load. Trying automatic conversion for " + fileName + "...";
             LoadFallbackTexture("Video failed to load. Trying automatic conversion for " + fileName + "...");
             return;
         }
 
-        errorText = "Failed to load " + fileName + ". Unity's Windows video backend rejected this file.";
+        errorTxt = "Failed to load " + fileName + ". Unity's Windows video backend rejected this file.";
         LoadFallbackTexture("Could not play " + fileName + ". Automatic conversion failed or is unavailable.");
     }
 
-    private bool TryStartAutoConvert(string url)
+// Try to fix videos Unity cant run using ffmpeg (requires ffmpeg installed on windows)
+    private bool TryAutoConvert(string url)
     {
         if (string.IsNullOrWhiteSpace(url))
         {
@@ -417,22 +428,22 @@ public class VideoPuzzleBoard : MonoBehaviour
             return false;
         }
 
-        if (alreadyTriedConvert.Contains(inputPath))
+        if (attemptedConversions.Contains(inputPath))
         {
             return false;
         }
 
-        alreadyTriedConvert.Add(inputPath);
-        StartCoroutine(AutoConvertAndReload(inputPath));
+        attemptedConversions.Add(inputPath);
+        StartCoroutine(ConvertAndReload(inputPath));
         return true;
     }
 
-    // Try to fix videos Unity does not like by running the helper script.
-    private IEnumerator AutoConvertAndReload(string inputPath)
+    
+    private IEnumerator ConvertAndReload(string inputPath)
     {
-        autoConverting = true;
-        errorText = "";
-        successText = "";
+        autoConvertVideo = true;
+        errorTxt = "";
+        successTxt = "";
 
         string projectRoot = Directory.GetParent(Application.dataPath).FullName;
         string scriptPath = Path.Combine(projectRoot, "Tools", "Convert-VideoForUnity.ps1");
@@ -442,8 +453,8 @@ public class VideoPuzzleBoard : MonoBehaviour
 
         if (!File.Exists(scriptPath))
         {
-            autoConverting = false;
-            errorText = "Automatic conversion helper was not found.";
+            autoConvertVideo = false;
+            errorTxt = "Automatic conversion helper was not found.";
             LoadFallbackTexture("Automatic conversion helper was not found.");
             yield break;
         }
@@ -464,92 +475,90 @@ public class VideoPuzzleBoard : MonoBehaviour
         }
         catch (Exception e)
         {
-            autoConverting = false;
-            errorText = "Automatic conversion could not start. Make sure PowerShell and ffmpeg are available.";
+            autoConvertVideo = false;
+            errorTxt = "Automatic conversion could not start. Make sure PowerShell and ffmpeg are available.";
             LoadFallbackTexture("Automatic conversion could not start. " + e.Message);
             yield break;
         }
 
         while (!process.HasExited)
         {
-            infoText = "Converting " + Path.GetFileName(inputPath) + " to a Unity-friendly MP4...";
+            infoTxt = "Converting " + Path.GetFileName(inputPath) + " to a Unity-friendly MP4...";
             yield return null;
         }
 
-        string stdOut = process.StandardOutput.ReadToEnd();
-        string stdErr = process.StandardError.ReadToEnd();
         int exitCode = process.ExitCode;
         process.Dispose();
 
-        autoConverting = false;
+        autoConvertVideo = false;
 
         if (exitCode != 0 || !File.Exists(outputPath))
         {
-            errorText = "Automatic conversion failed for " + Path.GetFileName(inputPath) + ".";
-            LoadFallbackTexture("Automatic conversion failed. " + GetFirstUsefulLine(stdErr, stdOut, "Check that ffmpeg is installed and the source file is readable."));
+            errorTxt = "Automatic conversion failed for " + Path.GetFileName(inputPath) + ".";
+            LoadFallbackTexture("Automatic conversion failed. Check if ffmpeg is installed.");
             yield break;
         }
 
-        RefreshVideos();
-        successText = "Auto-converted successfully: " + Path.GetFileName(outputPath);
-        infoText = "Conversion complete. Loading " + Path.GetFileName(outputPath) + "...";
+        LoadVideoList();
+        successTxt = "Auto-converted successfully: " + Path.GetFileName(outputPath);
+        infoTxt = "Conversion complete. Loading " + Path.GetFileName(outputPath) + "...";
 
-        for (int i = 0; i < videos.Count; i++)
+        for (int i = 0; i < vids.Count; i++)
         {
-            if (string.Equals(videos[i].Path, outputPath, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(vids[i].Path, outputPath, StringComparison.OrdinalIgnoreCase))
             {
-                SelectVideo(i);
+                SetVideo(i);
                 yield break;
             }
         }
 
-        errorText = "Converted file was created but not found in the source list: " + Path.GetFileName(outputPath) + ".";
+        errorTxt = "Converted file was created but not found in the source list: " + Path.GetFileName(outputPath) + ".";
         LoadFallbackTexture("Converted file was created but could not be selected automatically.");
     }
 
     private void LoadFallbackTexture(string message)
     {
-        ClearLoadedMedia();
+        ClearVideoData();
 
-        fallbackTexture = CreateFallbackTexture();
-        currentTexture = fallbackTexture;
+        backupTex = CreateFallbackImg();
+        tex = backupTex;
         UpdatePieceTextures();
-        infoText = message;
+        infoTxt = message;
     }
 
-    private void ClearLoadedMedia()
+    private void ClearVideoData()
     {
-        if (videoPlayer != null)
+        if (vp != null)
         {
-            videoPlayer.prepareCompleted -= OnVideoPrepared;
-            videoPlayer.errorReceived -= OnVideoError;
+            vp.prepareCompleted -= OnVideoPrepared;
+            vp.errorReceived -= OnVideoError;
         }
 
-        if (videoObject != null)
+        if (vidObj != null)
         {
-            Destroy(videoObject);
-            videoObject = null;
+            Destroy(vidObj);
+            vidObj = null;
         }
 
-        videoPlayer = null;
-        currentTexture = null;
+        vp = null;
+        tex = null;
 
-        if (currentRenderTexture != null)
+        if (vidTex != null)
         {
-            currentRenderTexture.Release();
-            Destroy(currentRenderTexture);
-            currentRenderTexture = null;
+            vidTex.Release();
+            Destroy(vidTex);
+            vidTex = null;
         }
 
-        if (fallbackTexture != null)
+        if (backupTex != null)
         {
-            Destroy(fallbackTexture);
-            fallbackTexture = null;
+            Destroy(backupTex);
+            backupTex = null;
         }
     }
 
     // Simple placeholder image so the puzzle still works if the video fails to load.
-    private Texture2D CreateFallbackTexture()
+    private Texture2D CreateFallbackImg()
     {
         int width = Mathf.Max(128, fallbackTextureSize.x);
         int height = Mathf.Max(128, fallbackTextureSize.y);
@@ -585,7 +594,7 @@ public class VideoPuzzleBoard : MonoBehaviour
         return texture;
     }
 
-    private List<Vector3> BuildShuffledStartPositions()
+    private List<Vector3> ShuffleStartPositions()
     {
         List<Vector3> positions = new List<Vector3>();
         float trayTop = -((GetBoardHeight() * 0.5f) + PieceHeight + (GetTrayGap() * 0.75f));
@@ -611,7 +620,7 @@ public class VideoPuzzleBoard : MonoBehaviour
         return positions;
     }
 
-    private Vector3 GetBoardPosition(int col, int row, float z)
+    private Vector3 GetBoardPositions(int col, int row, float z)
     {
         float strideX = PieceWidth + pieceGap;
         float strideY = PieceHeight + pieceGap;
@@ -621,29 +630,35 @@ public class VideoPuzzleBoard : MonoBehaviour
         return new Vector3(boardOffsetX + startX + (col * strideX), startY - (row * strideY), z);
     }
 
-    private void SetupPieceMaterial(Material material, int col, int row)
+    private void SetupPieces(Material material, int col, int row)
     {
-        // All pieces use the same video texture.
-        // The scale and offset decide which part of the video each piece shows.
+        // This is the main trick.
+        // All pieces use the same video, but each one looks at a different part of it.
         Vector2 scale = new Vector2(1f / gridSize, 1f / gridSize);
         Vector2 offset = new Vector2(col / (float)gridSize, 1f - ((row + 1f) / gridSize));
 
-        SetTexture(material, currentTexture == null ? Texture2D.whiteTexture : currentTexture);
-        SetTextureScale(material, scale);
-        SetTextureOffset(material, offset);
+        PutTexture(material, tex == null ? Texture2D.whiteTexture : tex);
+        material.mainTextureScale = scale;
+        material.mainTextureOffset = offset;
+
+        if (material.HasProperty("_BaseMap"))
+        {
+            material.SetTextureScale("_BaseMap", scale);
+            material.SetTextureOffset("_BaseMap", offset);
+        }
     }
 
     private void UpdatePieceTextures()
     {
-        Texture textureToUse = currentTexture == null ? Texture2D.whiteTexture : currentTexture;
+        Texture textureToUse = tex == null ? Texture2D.whiteTexture : tex;
 
-        SetTexture(pieceMaterialTemplate, textureToUse);
+        PutTexture(pieceMaterialTemp, textureToUse);
 
-        for (int i = 0; i < pieceMaterials.Count; i++)
+        for (int i = 0; i < mats.Count; i++)
         {
-            if (pieceMaterials[i] != null)
+            if (mats[i] != null)
             {
-                SetTexture(pieceMaterials[i], textureToUse);
+                PutTexture(mats[i], textureToUse);
             }
         }
     }
@@ -658,12 +673,12 @@ public class VideoPuzzleBoard : MonoBehaviour
         return PieceHeight * traySpacingMultiplier;
     }
 
-    private string GetVideosFolderPath()
+    private string GetVideoPath()
     {
         return Path.Combine(Application.streamingAssetsPath, videosFolderName);
     }
 
-    private static void SetTexture(Material material, Texture texture)
+    private static void PutTexture(Material material, Texture texture)
     {
         material.mainTexture = texture;
 
@@ -673,61 +688,7 @@ public class VideoPuzzleBoard : MonoBehaviour
         }
     }
 
-    private static void SetColor(Material material, Color color)
-    {
-        material.color = color;
-
-        if (material.HasProperty("_BaseColor"))
-        {
-            material.SetColor("_BaseColor", color);
-        }
-    }
-
-    private static void SetTextureScale(Material material, Vector2 scale)
-    {
-        material.mainTextureScale = scale;
-
-        if (material.HasProperty("_BaseMap"))
-        {
-            material.SetTextureScale("_BaseMap", scale);
-        }
-    }
-
-    private static void SetTextureOffset(Material material, Vector2 offset)
-    {
-        material.mainTextureOffset = offset;
-
-        if (material.HasProperty("_BaseMap"))
-        {
-            material.SetTextureOffset("_BaseMap", offset);
-        }
-    }
-
-    private static string GetFirstUsefulLine(params string[] values)
-    {
-        for (int i = 0; i < values.Length; i++)
-        {
-            if (string.IsNullOrWhiteSpace(values[i]))
-            {
-                continue;
-            }
-
-            using (StringReader reader = new StringReader(values[i]))
-            {
-                string line;
-                while ((line = reader.ReadLine()) != null)
-                {
-                    if (!string.IsNullOrWhiteSpace(line))
-                    {
-                        return line.Trim();
-                    }
-                }
-            }
-        }
-
-        return "";
-    }
-
+// Simple Gui for video selection and info display
     private void OnGUI()
     {
         string toggleLabel = hideUi ? "Show UI" : "Hide UI";
@@ -746,47 +707,47 @@ public class VideoPuzzleBoard : MonoBehaviour
         float sidePadding = 16f;
         float buttonWidth = 130f;
         float buttonHeight = 32f;
-        float buttonGap = 12f;
+        
         float bottomButtonsTop = screenHeight - 56f;
 
         GUI.Box(new Rect(16f, 16f, panelWidth, 140f), "");
         GUI.Label(new Rect(28f, 26f, panelWidth - 24f, 22f), "Drag pieces into the 4x4 grid. The board uses a fixed 16:9 source area.");
-        GUI.Label(new Rect(28f, 48f, panelWidth - 24f, 22f), infoText);
-        GUI.Label(new Rect(28f, 70f, panelWidth - 24f, 22f), "Folder: " + GetVideosFolderPath());
+        GUI.Label(new Rect(28f, 48f, panelWidth - 24f, 22f), infoTxt);
+        GUI.Label(new Rect(28f, 70f, panelWidth - 24f, 22f), "Folder: " + GetVideoPath());
         GUI.Label(new Rect(28f, 92f, panelWidth - 24f, 22f), "Supported scan types: .mp4");
 
-        if (puzzleFinished)
+        if (finished)
         {
             GUI.Label(new Rect(28f, 114f, panelWidth - 24f, 22f), "All 16 pieces are in place.");
         }
 
         float messageTop = 164f;
 
-        if (successText != "")
+        if (successTxt != "")
         {
             Color oldColor = GUI.color;
             GUI.color = new Color(0.18f, 0.5f, 0.24f, 0.96f);
             GUI.Box(new Rect(16f, messageTop, panelWidth, 78f), "");
             GUI.color = Color.white;
             GUI.Label(new Rect(28f, messageTop + 12f, panelWidth - 24f, 22f), "Video Loaded");
-            GUI.Label(new Rect(28f, messageTop + 34f, panelWidth - 24f, 40f), successText);
+            GUI.Label(new Rect(28f, messageTop + 34f, panelWidth - 24f, 40f), successTxt);
             GUI.color = oldColor;
             messageTop += 90f;
         }
 
-        if (errorText != "")
+        if (errorTxt != "")
         {
             Color oldColor = GUI.color;
             GUI.color = new Color(0.75f, 0.18f, 0.18f, 0.96f);
             GUI.Box(new Rect(16f, messageTop, panelWidth, 78f), "");
             GUI.color = Color.white;
             GUI.Label(new Rect(28f, messageTop + 12f, panelWidth - 24f, 22f), "Video Load Failed");
-            GUI.Label(new Rect(28f, messageTop + 34f, panelWidth - 24f, 40f), errorText);
+            GUI.Label(new Rect(28f, messageTop + 34f, panelWidth - 24f, 40f), errorTxt);
             GUI.color = oldColor;
             messageTop += 90f;
         }
 
-        float extraButtonRows = puzzleFinished ? 1f : 0f;
+        float extraButtonRows = finished ? 1f : 0f;
         float bottomReserved = buttonHeight + 24f + (extraButtonRows * (buttonHeight + 12f));
         float listHeight = Mathf.Max(68f, bottomButtonsTop - messageTop - bottomReserved);
         float listTop = messageTop;
@@ -794,13 +755,13 @@ public class VideoPuzzleBoard : MonoBehaviour
         GUI.Box(new Rect(16f, listTop, panelWidth, listHeight), "");
         GUI.Label(new Rect(28f, listTop + 10f, panelWidth - 24f, 22f), "Choose source:");
 
-        if (videos.Count == 0)
+        if (vids.Count == 0)
         {
             GUI.Label(new Rect(28f, listTop + 34f, panelWidth - 24f, 22f), "No files detected yet.");
             return;
         }
 
-        for (int i = 0; i < videos.Count; i++)
+        for (int i = 0; i < vids.Count; i++)
         {
             float buttonY = listTop + 34f + (i * 34f);
             if (buttonY + 28f > listTop + listHeight - 8f)
@@ -808,37 +769,24 @@ public class VideoPuzzleBoard : MonoBehaviour
                 break;
             }
 
-            string buttonLabel = videos[i].DisplayName;
-            if (i == selectedVideoIndex)
+            string buttonLabel = vids[i].DisplayName;
+            if (i == chosenVid)
             {
                 buttonLabel = "> " + buttonLabel;
             }
 
             if (GUI.Button(new Rect(28f, buttonY, panelWidth - 24f, 28f), buttonLabel))
             {
-                SelectVideo(i);
+                SetVideo(i);
             }
         }
 
-        if (GUI.Button(new Rect(sidePadding, bottomButtonsTop, buttonWidth, buttonHeight), "Refresh Folder"))
-        {
-            RefreshVideos();
-            if (videos.Count == 0)
-            {
-                LoadFallbackTexture("No videos found. Add .mp4 files to " + GetVideosFolderPath() + ".");
-            }
-            else
-            {
-                SelectVideo(Mathf.Clamp(selectedVideoIndex, 0, videos.Count - 1));
-            }
-        }
-
-        if (GUI.Button(new Rect(sidePadding + buttonWidth + buttonGap, bottomButtonsTop, buttonWidth, buttonHeight), "Shuffle Pieces"))
+        if (GUI.Button(new Rect(sidePadding, bottomButtonsTop, buttonWidth, buttonHeight), "Shuffle Pieces"))
         {
             ShuffleUnlockedPieces();
         }
 
-        if (puzzleFinished)
+        if (finished)
         {
             if (GUI.Button(new Rect(sidePadding, bottomButtonsTop - (buttonHeight + 12f), buttonWidth, buttonHeight), "Reset Puzzle"))
             {
